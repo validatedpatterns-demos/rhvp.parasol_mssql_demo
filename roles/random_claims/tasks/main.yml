@@ -1,0 +1,98 @@
+---
+- name: Validate randomized claim settings
+  ansible.builtin.assert:
+    that:
+      - random_claims_count | int > 0
+      - random_claims_api_url is defined
+      - random_claims_api_url | length > 0
+      - random_claims_images_per_claim | int > 0
+    fail_msg: >-
+      Set random_claims_count, random_claims_api_url, and
+      random_claims_images_per_claim before running this role.
+
+- name: Wait for the Parasol API
+  ansible.builtin.uri:
+    url: "{{ random_claims_api_url }}/q/health/ready"
+    status_code: 200
+  register: random_claims_health
+  until: random_claims_health.status == 200
+  retries: 30
+  delay: 5
+  changed_when: false
+
+- name: Build car image pool
+  ansible.builtin.set_fact:
+    random_claims_car_images: >-
+      {{ random_claims_car_images | default([]) +
+         [random_claims_image_base_url ~ '/cars/car-' ~ '%02d' | format(item) ~ '.jpg'] }}
+  loop: "{{ range(1, random_claims_car_image_count | int + 1) | list }}"
+
+- name: Build house image pool
+  ansible.builtin.set_fact:
+    random_claims_house_images: >-
+      {{ random_claims_house_images | default([]) +
+         [random_claims_image_base_url ~ '/houses/house-' ~ '%02d' | format(item) ~ '.jpg'] }}
+  loop: "{{ range(1, random_claims_house_image_count | int + 1) | list }}"
+
+- name: Build category image pools
+  ansible.builtin.set_fact:
+    random_claims_category_images: >-
+      {{ random_claims_category_images | default({}) | combine({
+           item.key: (random_claims_car_images if item.value == 'cars' else random_claims_house_images)
+         }) }}
+  loop: "{{ random_claims_category_image_pools | dict2items }}"
+
+- name: Generate randomized claims
+  ansible.builtin.set_fact:
+    random_claims_generated: >-
+      {{ random_claims_generated | default([]) + [{
+          'claimNumber': 'CLM' ~ random_claims_run_id ~ '%04d' | format(item),
+          'category': random_claim_category,
+          'clientName': random_claim_client_name,
+          'clientEmail': random_claim_client_email,
+          'clientPhone': '(' ~ (200 + item % 700) ~ ') 555-' ~ '%04d' | format(item % 10000),
+          'policyNumber': random_claim_policy_prefix ~ '-' ~ (1000000 | random),
+          'status': random_claims_statuses | random,
+          'dateOfEvent': random_claim_date,
+          'locationOfEvent': random_claim_location,
+          'summary': random_claims_summary_templates[random_claim_category] | format(random_claim_date, random_claim_location, random_claim_client_name),
+          'estimatedAmount': '$' ~ (5000 + item * 17),
+          'adjuster': random_claims_adjusters | random,
+          'images': (random_claims_category_images[random_claim_category] | shuffle)[:random_claims_images_per_claim | int]
+        }] }}
+  loop: "{{ range(1, random_claims_count | int + 1) | list }}"
+  vars:
+    random_claim_category: "{{ random_claims_categories | random }}"
+    random_claim_first_name: "{{ random_claims_first_names | random }}"
+    random_claim_last_name: "{{ random_claims_last_names | random }}"
+    random_claim_client_name: "{{ random_claim_first_name }} {{ random_claim_last_name }}"
+    random_claim_client_email: "{{ random_claim_first_name | lower }}.{{ random_claim_last_name | lower }}{{ item }}@email.com"
+    random_claim_policy_prefix: "{{ random_claim_category | upper | replace(' ', '-') }}"
+    random_claim_month: "{{ random_claims_months | random }}"
+    random_claim_day: "{{ '%02d' | format(item % 28 + 1) }}"
+    random_claim_ordinal: "{{ ['st', 'nd', 'rd'] | random }}"
+    random_claim_hour: "{{ '%02d' | format(item % 12 + 8) }}"
+    random_claim_minute: "{{ ['00', '15', '30', '45'] | random }}"
+    random_claim_meridiem: "{{ ['AM', 'PM'] | random }}"
+    random_claim_date: >-
+      {{ random_claim_month }} {{ random_claim_day }}{{ random_claim_ordinal }},
+      {{ ansible_facts['date_time']['year'] }}, at approximately
+      {{ random_claim_hour }}:{{ random_claim_minute }} {{ random_claim_meridiem }}
+    random_claim_street: "{{ random_claims_streets | random }}"
+    random_claim_city: "{{ random_claims_cities | random }}"
+    random_claim_location: "{{ random_claim_street }}, {{ random_claim_city }}"
+
+- name: Submit randomized claims
+  ansible.builtin.uri:
+    url: "{{ random_claims_api_url }}/api/claims"
+    method: POST
+    body_format: json
+    body: "{{ item }}"
+    status_code: 201
+  loop: "{{ random_claims_generated }}"
+  loop_control:
+    label: "{{ item.claimNumber }}"
+
+- name: Report randomized claim count
+  ansible.builtin.debug:
+    msg: "Submitted {{ random_claims_generated | length }} randomized claims."

@@ -35,6 +35,30 @@ ln -sfn "$(pwd)" ~/.ansible/collections/ansible_collections/rhvp/parasol_mssql_d
 
 ## Usage
 
+### Add randomized claims from localhost
+
+Use `playbooks/randomize_claims.yml` to populate a running Parasol instance
+with randomized claims. The playbook runs on Ansible's localhost and calls the
+application API directly, so it does not target the RHEL VMs:
+
+```bash
+ansible-playbook playbooks/randomize_claims.yml
+```
+
+Override the batch size, API URL, or number of images per claim if needed:
+
+```bash
+ansible-playbook playbooks/randomize_claims.yml \
+  -e random_claims_count=100 \
+  -e random_claims_api_url=http://localhost:8080 \
+  -e random_claims_images_per_claim=2
+```
+
+The `random_claims` role owns the data pools and defaults.
+
+The application image serves 50 car images and 50 house images under `/img`.
+The role generates URLs for those assets and does not bundle image files.
+
 1. Copy `examples/vault.yml.example` to a path **outside** the repo (or a
    gitignored vault file), fill in secrets, and encrypt with `ansible-vault`.
 2. Point inventory at your VMs:

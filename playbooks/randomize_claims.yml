@@ -1,0 +1,8 @@
+---
+- name: Add randomized Parasol claims
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  become: false
+  roles:
+    - role: rhvp.parasol_mssql_demo.random_claims

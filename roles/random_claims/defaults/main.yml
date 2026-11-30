@@ -1,0 +1,114 @@
+---
+random_claims_api_url: http://localhost:8080
+random_claims_count: 500
+random_claims_images_per_claim: 2
+random_claims_run_id: "{{ ansible_facts['date_time']['epoch'] }}{{ 100 | random }}"
+random_claims_image_base_url: /img
+random_claims_car_image_count: 50
+random_claims_house_image_count: 50
+
+random_claims_categories:
+  - Multiple vehicle
+  - Single vehicle
+  - Property damage
+  - Water damage
+  - Liability
+
+random_claims_statuses:
+  - New
+  - In Process
+  - Processed
+  - Denied
+
+random_claims_first_names:
+  - Ava
+  - Liam
+  - Noah
+  - Emma
+  - Olivia
+  - Sophia
+  - Mia
+  - Lucas
+  - Ethan
+  - Isabella
+
+random_claims_last_names:
+  - Smith
+  - Johnson
+  - Williams
+  - Brown
+  - Jones
+  - Garcia
+  - Miller
+  - Davis
+  - Rodriguez
+  - Martinez
+
+random_claims_months:
+  - January
+  - February
+  - March
+  - April
+  - May
+  - June
+  - July
+  - August
+  - September
+  - October
+  - November
+  - December
+
+random_claims_streets:
+  - Maple Drive
+  - Cedar Lane
+  - Birchwood Avenue
+  - Lakeview Road
+  - Sunset Boulevard
+  - Riverside Parkway
+  - Highland Court
+  - Meadowbrook Way
+  - Stonebridge Circle
+  - Willow Bend
+
+random_claims_cities:
+  - Portland, OR
+  - San Francisco, CA
+  - Denver, CO
+  - Dallas, TX
+  - Chicago, IL
+  - Phoenix, AZ
+  - Atlanta, GA
+  - Seattle, WA
+  - Boston, MA
+  - Miami, FL
+
+random_claims_adjusters:
+  - Rebecca Torres
+  - Marcus Johnson
+  - Angela Davis
+  - Unassigned
+
+random_claims_summary_templates:
+  Multiple vehicle: >-
+    On %s, a multi-vehicle collision occurred at %s. The insured, %s,
+    reported the incident and submitted a police report for review.
+  Single vehicle: >-
+    On %s, the insured vehicle was involved in a single-vehicle incident at
+    %s. The insured, %s, reported hazardous road conditions and submitted
+    photographs for review.
+  Property damage: >-
+    On %s, severe weather caused property damage at %s. The insured, %s,
+    submitted a contractor estimate and supporting photographs for review.
+  Water damage: >-
+    On %s, a plumbing failure caused water damage at %s. The insured, %s,
+    submitted mitigation receipts and photographs for review.
+  Liability: >-
+    On %s, a visitor reported an injury at %s. The insured, %s, submitted
+    witness statements and security footage for review.
+
+random_claims_category_image_pools:
+  Multiple vehicle: cars
+  Single vehicle: cars
+  Property damage: houses
+  Water damage: houses
+  Liability: houses
