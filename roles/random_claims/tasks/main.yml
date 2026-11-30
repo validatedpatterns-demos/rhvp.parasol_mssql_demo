@@ -74,7 +74,10 @@
     random_claim_hour: "{{ '%02d' | format(item % 12 + 8) }}"
     random_claim_minute: "{{ ['00', '15', '30', '45'] | random }}"
     random_claim_meridiem: "{{ ['AM', 'PM'] | random }}"
-    random_claim_date: "{{ random_claim_month }} {{ random_claim_day }}{{ random_claim_ordinal }}, {{ ansible_facts['date_time']['year'] }}, at approximately {{ random_claim_hour }}:{{ random_claim_minute }} {{ random_claim_meridiem }}"
+    random_claim_date: >-
+      {{ random_claim_month }} {{ random_claim_day }}{{ random_claim_ordinal }},
+      {{ ansible_facts['date_time']['year'] }}, at approximately
+      {{ random_claim_hour }}:{{ random_claim_minute }} {{ random_claim_meridiem }}
     random_claim_street: "{{ random_claims_streets | random }}"
     random_claim_city: "{{ random_claims_cities | random }}"
     random_claim_location: "{{ random_claim_street }}, {{ random_claim_city }}"
