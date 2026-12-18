@@ -1,0 +1,50 @@
+---
+# Full RamenDR Parasol deployment against the parasol variant's gitops-vms
+# VMs: discovery -> SQL Server 2022 on Windows -> Parasol app on RHEL
+# (podman quadlet) -> app health.
+#
+# SQL Server deploys first; the Parasol app play only runs once the
+# mssql_win play succeeds, and quadlet_app waits for /q/health/ready (which
+# requires SQL reachable from the app guest) before the job finishes. This
+# mirrors the DR restore order enforced by the parasol-recipe: database VM
+# first, application VMs after it is healthy.
+#
+# Run from AAP (job template "Deploy Parasol Demo (SQL Server + App)" in
+# ramendr-parasol-config-as-code) or locally:
+#   ansible-galaxy collection install -r requirements.yml
+#   ansible-playbook playbooks/site_gitops_vms.yml \
+#     -e win_admin_password=... -e mssql_sa_password=... \
+#     -e rhsm_username=... -e rhsm_password=...
+- name: Discover the Parasol demo VMs
+  ansible.builtin.import_playbook: discover_parasol_vms.yml
+
+- name: Wait for WinRM on the SQL Server guest
+  hosts: mssql_windows
+  gather_facts: false
+  tasks:
+    - name: Wait for WinRM to accept connections
+      ansible.builtin.wait_for_connection:
+        timeout: 900
+        sleep: 15
+
+- name: Deploy SQL Server 2022 for the Parasol demo
+  hosts: mssql_windows
+  gather_facts: true
+  roles:
+    - role: mssql_win
+
+- name: Wait for SSH on the Parasol app guest
+  hosts: parasol_rhel
+  gather_facts: false
+  tasks:
+    - name: Wait for SSH to accept connections (cloud-init may still be running)
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+        sleep: 10
+
+- name: Deploy the Parasol app with podman quadlet
+  hosts: parasol_rhel
+  gather_facts: true
+  become: true
+  roles:
+    - role: quadlet_app

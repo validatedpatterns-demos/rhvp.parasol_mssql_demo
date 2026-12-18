@@ -35,6 +35,40 @@ ln -sfn "$(pwd)" ~/.ansible/collections/ansible_collections/rhvp/parasol_mssql_d
 
 ## Usage
 
+### Deploy against the RamenDR Parasol variant (AAP / managed clusters)
+
+The [ramendr-starter-kit](https://github.com/validatedpatterns/ramendr-starter-kit)
+`parasol` variant runs this demo on OpenShift Virtualization VMs
+(`windows2k22-mssql-001` + `rhel9-parasol-001` in `gitops-vms`) on the DR
+spoke clusters, with AAP on the hub. Two wrapper playbooks make that work
+from AAP, where the VMs must be discovered dynamically:
+
+| Playbook | Purpose |
+|----------|---------|
+| `playbooks/discover_parasol_vms.yml` | Downloads the managed cluster kubeconfigs (via `rhvp.cluster_utils.download_managed_kubeconfigs`), waits for both VMIs to reach `Running` (GitOps race protection, ~30 min budget), then discovers each VM's published LoadBalancer and builds the in-memory inventory: `mssql_windows` (WinRM :5985) and `parasol_rhel` (SSH :22). |
+| `playbooks/site_gitops_vms.yml` | Discovery, then SQL Server on Windows first, then the Parasol app on RHEL. `quadlet_app` waits for `/q/health/ready` (SQL must be reachable) before finishing. |
+
+The AAP resources (projects, Vault-backed credentials, job templates,
+auto-launch) live in
+[ramendr-parasol-config-as-code](https://github.com/validatedpatterns-demos/ramendr-parasol-config-as-code).
+Required extra vars (injected by the AAP credentials): `win_admin_password`,
+`mssql_sa_password`, and `rhsm_username` / `rhsm_password` (or
+`-e parasol_rhsm_register=false`). To run locally:
+
+```bash
+ansible-galaxy collection install -r requirements.yml
+KUBECONFIG=~/.kube/hub-config ansible-playbook playbooks/site_gitops_vms.yml \
+  -e win_admin_password=... -e mssql_sa_password=... \
+  -e rhsm_username=... -e rhsm_password=...
+```
+
+DR failover/relocate ordering is enforced by the variant's `parasol-recipe`
+(see the starter kit's `variants/parasol/`): the SQL Server VM group is
+restored and health-checked (`VirtualMachineInstance` `status.phase=Running`)
+before the application VM group is restored, so the app always boots against
+a working database — the same order this playbook uses for the initial
+deployment.
+
 ### Add randomized claims from localhost
 
 Use `playbooks/randomize_claims.yml` to populate a running Parasol instance
