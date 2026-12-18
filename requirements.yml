@@ -1,7 +1,16 @@
 # Install collection dependencies into the Ansible search path.
 # Run me: ansible-galaxy collection install -r requirements.yml
+#
+# AAP installs this file on project sync when this repository is used as an
+# AAP project (playbooks/site_gitops_vms.yml and
+# playbooks/discover_parasol_vms.yml need rhvp.cluster_utils for
+# download_managed_kubeconfigs).
 collections:
   - name: ansible.windows
   - name: chocolatey.chocolatey
   - name: community.general
   - name: containers.podman
+  - name: kubernetes.core
+  - name: https://github.com/validatedpatterns/rhvp.cluster_utils.git
+    type: git
+    version: v1

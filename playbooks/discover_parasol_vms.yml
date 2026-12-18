@@ -1,0 +1,278 @@
+---
+# Discover the Parasol demo VMs on the ACM managed clusters and build the
+# in-memory inventory the RamenDR site playbook targets:
+#   mssql_windows -> windows2k22-mssql-001 (SQL Server 2022, WinRM :5985)
+#   parasol_rhel  -> rhel9-parasol-001     (Quarkus app, SSH :22)
+#
+# The VMs are created by the ramendr-starter-kit parasol variant through the
+# edge-gitops-vms chart (Service type LoadBalancer, publishService: true), so
+# AAP on the hub reaches the guests through the LoadBalancer endpoints
+# discovered here. Hub auth comes from KUBECONFIG (AAP credential injection
+# or a local file).
+#
+# Required extra vars (injected by the AAP credentials in
+# ramendr-parasol-config-as-code, or pass -e ... locally):
+#   win_admin_password  Windows local Administrator password (golden image)
+#   mssql_sa_password   SQL Server sa password (Mixed mode)
+#   rhsm_username / rhsm_password  when parasol_rhsm_register is true
+#
+# Optional extra vars:
+#   parasol_mssql_lb_host / parasol_app_lb_host  skip discovery for that VM
+#   parasol_wait_for_vmi=false  skip the VM running wait (VMs already up)
+#
+# Per-cluster probes run oc as a subprocess with an isolated environment
+# because AAP injects K8S_AUTH_* for the hub and kubernetes.core modules
+# would otherwise pick those up in-process.
+- name: Download managed cluster kubeconfigs from the ACM hub
+  ansible.builtin.import_playbook: rhvp.cluster_utils.download_managed_kubeconfigs
+
+- name: Discover the Parasol demo VMs
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    kubeconfig_dir: /tmp/kubeconfigs
+    parasol_vms_namespace: gitops-vms
+    # Object names produced by edge-gitops-vms: {os}-{role}-{index}
+    parasol_mssql_vm_name: windows2k22-mssql-001
+    parasol_app_vm_name: rhel9-parasol-001
+    # Windows guest (WinRM)
+    parasol_winrm_port: 5985
+    parasol_win_username: "{{ win_admin_username | default('Administrator') }}"
+    parasol_win_password: "{{ win_admin_password | default('') }}"
+    # SQL Server settings handed to the mssql_win role
+    mssql_win_sa_password: "{{ mssql_sa_password | default('') }}"
+    # Second disk from values-egv-dr.yaml additionalDisks.sqldata
+    mssql_win_data_drive_letter: "D"
+    # RHEL guest (SSH)
+    parasol_rhel_username: cloud-user
+    # Register the RHEL guest with subscription-manager before podman install
+    parasol_rhsm_register: true
+    # GitOps race: AAP may fire this job before the VM chart has synced and
+    # the Windows DataVolume import finished. Total wait is
+    # parasol_vm_wait_retries * parasol_vm_wait_delay seconds (~30 min).
+    parasol_wait_for_vmi: true
+    parasol_vm_wait_retries: 90
+    parasol_vm_wait_delay: 20
+    # The LB can lag the VMI by a few minutes.
+    parasol_lb_wait_retries: 30
+    parasol_lb_wait_delay: 10
+    parasol_k8s_validate_certs: false
+
+  tasks:
+    - name: Require the Windows Administrator password
+      ansible.builtin.assert:
+        that:
+          - parasol_win_password | length > 0
+        fail_msg: >-
+          win_admin_password is empty. Attach the Parasol Windows credentials
+          (AAP) or pass -e win_admin_password=...
+
+    - name: Require the SQL Server sa password
+      ansible.builtin.assert:
+        that:
+          - mssql_win_sa_password | length > 0
+        fail_msg: >-
+          mssql_sa_password is empty. Attach the Parasol SQL Server
+          credentials (AAP) or pass -e mssql_sa_password=...
+
+    - name: Require RHSM credentials when registering the app guest
+      ansible.builtin.assert:
+        that:
+          - rhsm_username | default('') | length > 0
+          - rhsm_password | default('') | length > 0
+        fail_msg: >-
+          parasol_rhsm_register is true but rhsm_username / rhsm_password are
+          empty. Attach the RHSM credentials (AAP), pass them via -e, or set
+          -e parasol_rhsm_register=false.
+      when: parasol_rhsm_register | bool
+
+    - name: Discover kubeconfig files under kubeconfig_dir
+      ansible.builtin.find:
+        paths: "{{ kubeconfig_dir }}"
+        patterns: "*.yaml"
+        file_type: file
+      register: parasol_kubeconfig_find
+      when: >-
+        parasol_mssql_lb_host | default('') | length == 0
+        or parasol_app_lb_host | default('') | length == 0
+
+    - name: Assert managed kubeconfigs exist
+      ansible.builtin.assert:
+        that:
+          - parasol_kubeconfig_find.files | default([]) | length > 0
+        fail_msg: >-
+          No *.yaml kubeconfigs under {{ kubeconfig_dir }}. Ensure
+          download_managed_kubeconfigs ran and kubeconfig_dir is correct.
+      when: >-
+        parasol_mssql_lb_host | default('') | length == 0
+        or parasol_app_lb_host | default('') | length == 0
+
+    - name: Wait for both Parasol VirtualMachineInstances to reach Running
+      ansible.builtin.shell: |
+        set -o pipefail
+        for kf in {{ kubeconfig_dir }}/*.yaml; do
+          [ -f "$kf" ] || continue
+          mssql_phase="$(oc get virtualmachineinstance {{ parasol_mssql_vm_name }} \
+            --namespace={{ parasol_vms_namespace }} \
+            --kubeconfig="$kf" \
+            {{ '' if (parasol_k8s_validate_certs | bool) else '--insecure-skip-tls-verify=true' }} \
+            -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+          app_phase="$(oc get virtualmachineinstance {{ parasol_app_vm_name }} \
+            --namespace={{ parasol_vms_namespace }} \
+            --kubeconfig="$kf" \
+            {{ '' if (parasol_k8s_validate_certs | bool) else '--insecure-skip-tls-verify=true' }} \
+            -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+          if [ "${mssql_phase}" = "Running" ] && [ "${app_phase}" = "Running" ]; then
+            echo "Both Parasol VMIs are Running (kubeconfig: ${kf})"
+            exit 0
+          fi
+        done
+        exit 1
+      args:
+        executable: /bin/bash
+      register: parasol_vmi_wait
+      until: parasol_vmi_wait.rc == 0
+      retries: "{{ parasol_vm_wait_retries | int }}"
+      delay: "{{ parasol_vm_wait_delay | int }}"
+      changed_when: false
+      environment:
+        KUBECONFIG: ""
+        K8S_AUTH_KUBECONFIG: ""
+        K8S_AUTH_HOST: ""
+        K8S_AUTH_API_KEY: ""
+        K8S_AUTH_VERIFY_SSL: ""
+        PATH: "{{ lookup('env', 'PATH') | default('/usr/local/bin:/usr/bin:/bin', true) }}"
+        HOME: "{{ lookup('env', 'HOME') | default('/root', true) }}"
+      when:
+        - parasol_wait_for_vmi | bool
+        - >-
+          parasol_mssql_lb_host | default('') | length == 0
+          or parasol_app_lb_host | default('') | length == 0
+
+    - name: Discover the SQL Server VM LoadBalancer ingress
+      ansible.builtin.shell: |
+        set -o pipefail
+        for kf in {{ kubeconfig_dir }}/*.yaml; do
+          [ -f "$kf" ] || continue
+          host="$(oc get service {{ parasol_mssql_vm_name }} \
+            --namespace={{ parasol_vms_namespace }} \
+            --kubeconfig="$kf" \
+            {{ '' if (parasol_k8s_validate_certs | bool) else '--insecure-skip-tls-verify=true' }} \
+            -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
+          ip="$(oc get service {{ parasol_mssql_vm_name }} \
+            --namespace={{ parasol_vms_namespace }} \
+            --kubeconfig="$kf" \
+            {{ '' if (parasol_k8s_validate_certs | bool) else '--insecure-skip-tls-verify=true' }} \
+            -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)"
+          if [ -n "${host}" ]; then
+            echo "${host}"
+            exit 0
+          fi
+          if [ -n "${ip}" ]; then
+            echo "${ip}"
+            exit 0
+          fi
+        done
+        exit 1
+      args:
+        executable: /bin/bash
+      register: parasol_mssql_lb_probe
+      until: parasol_mssql_lb_probe.rc == 0
+      retries: "{{ parasol_lb_wait_retries | int }}"
+      delay: "{{ parasol_lb_wait_delay | int }}"
+      changed_when: false
+      environment:
+        KUBECONFIG: ""
+        K8S_AUTH_KUBECONFIG: ""
+        K8S_AUTH_HOST: ""
+        K8S_AUTH_API_KEY: ""
+        K8S_AUTH_VERIFY_SSL: ""
+        PATH: "{{ lookup('env', 'PATH') | default('/usr/local/bin:/usr/bin:/bin', true) }}"
+        HOME: "{{ lookup('env', 'HOME') | default('/root', true) }}"
+      when: parasol_mssql_lb_host | default('') | length == 0
+
+    - name: Resolve the SQL Server VM LoadBalancer host
+      ansible.builtin.set_fact:
+        parasol_mssql_lb_host: "{{ parasol_mssql_lb_probe.stdout | trim }}"
+      when: parasol_mssql_lb_probe is not skipped
+
+    - name: Discover the Parasol app VM LoadBalancer ingress
+      ansible.builtin.shell: |
+        set -o pipefail
+        for kf in {{ kubeconfig_dir }}/*.yaml; do
+          [ -f "$kf" ] || continue
+          host="$(oc get service {{ parasol_app_vm_name }} \
+            --namespace={{ parasol_vms_namespace }} \
+            --kubeconfig="$kf" \
+            {{ '' if (parasol_k8s_validate_certs | bool) else '--insecure-skip-tls-verify=true' }} \
+            -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
+          ip="$(oc get service {{ parasol_app_vm_name }} \
+            --namespace={{ parasol_vms_namespace }} \
+            --kubeconfig="$kf" \
+            {{ '' if (parasol_k8s_validate_certs | bool) else '--insecure-skip-tls-verify=true' }} \
+            -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)"
+          if [ -n "${host}" ]; then
+            echo "${host}"
+            exit 0
+          fi
+          if [ -n "${ip}" ]; then
+            echo "${ip}"
+            exit 0
+          fi
+        done
+        exit 1
+      args:
+        executable: /bin/bash
+      register: parasol_app_lb_probe
+      until: parasol_app_lb_probe.rc == 0
+      retries: "{{ parasol_lb_wait_retries | int }}"
+      delay: "{{ parasol_lb_wait_delay | int }}"
+      changed_when: false
+      environment:
+        KUBECONFIG: ""
+        K8S_AUTH_KUBECONFIG: ""
+        K8S_AUTH_HOST: ""
+        K8S_AUTH_API_KEY: ""
+        K8S_AUTH_VERIFY_SSL: ""
+        PATH: "{{ lookup('env', 'PATH') | default('/usr/local/bin:/usr/bin:/bin', true) }}"
+        HOME: "{{ lookup('env', 'HOME') | default('/root', true) }}"
+      when: parasol_app_lb_host | default('') | length == 0
+
+    - name: Resolve the Parasol app VM LoadBalancer host
+      ansible.builtin.set_fact:
+        parasol_app_lb_host: "{{ parasol_app_lb_probe.stdout | trim }}"
+      when: parasol_app_lb_probe is not skipped
+
+    - name: Add the Windows SQL Server guest to the in-memory inventory
+      ansible.builtin.add_host:
+        name: "{{ parasol_mssql_vm_name }}"
+        groups:
+          - mssql_windows
+        ansible_host: "{{ parasol_mssql_lb_host }}"
+        ansible_user: "{{ parasol_win_username }}"
+        ansible_password: "{{ parasol_win_password }}"
+        ansible_connection: winrm
+        ansible_port: "{{ parasol_winrm_port }}"
+        ansible_winrm_transport: basic
+        ansible_winrm_scheme: http
+        ansible_winrm_server_cert_validation: ignore
+        mssql_win_sa_password: "{{ mssql_win_sa_password }}"
+        mssql_win_data_drive_letter: "{{ mssql_win_data_drive_letter }}"
+
+    - name: Add the RHEL Parasol app guest to the in-memory inventory
+      ansible.builtin.add_host:
+        name: "{{ parasol_app_vm_name }}"
+        groups:
+          - parasol_rhel
+        ansible_host: "{{ parasol_app_lb_host }}"
+        ansible_user: "{{ parasol_rhel_username }}"
+        ansible_become: true
+        # In-cluster Service DNS works from inside the guests (KubeVirt
+        # masquerade networking uses cluster DNS), and the name resolves on
+        # either DR cluster after failover/relocate.
+        quadlet_app_mssql_host: "{{ parasol_mssql_vm_name }}.{{ parasol_vms_namespace }}.svc"
+        quadlet_app_mssql_password: "{{ mssql_win_sa_password }}"
+        quadlet_app_rhsm_register: "{{ parasol_rhsm_register | bool }}"
+        quadlet_app_rhsm_username: "{{ rhsm_username | default('') }}"
+        quadlet_app_rhsm_password: "{{ rhsm_password | default('') }}"
